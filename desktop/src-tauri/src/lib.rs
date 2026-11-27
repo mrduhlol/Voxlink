@@ -1,5 +1,7 @@
 mod pairing;
 mod pcm;
+#[cfg(windows)]
+mod windows_audio;
 use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
 use if_addrs::get_if_addrs;
 use pairing::{
@@ -7,11 +9,15 @@ use pairing::{
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+#[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
+#[cfg(target_os = "linux")]
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -24,7 +30,16 @@ use voxlink_receiver::AudioPacket;
 
 const UDP_BUFFER_SIZE: usize = 65_535;
 const AUDIO_QUEUE_PACKETS: usize = 10;
-const VIRTUAL_SOURCE: &str = "voxlink_microphone";
+#[cfg(target_os = "linux")]
+const VIRTUAL_SOURCE: &str = "Voxlink Microphone";
+#[cfg(windows)]
+const VIRTUAL_SOURCE: &str = windows_audio::SOURCE_NAME;
+
+#[cfg(target_os = "linux")]
+const AUDIO_RECOVERY: &str =
+    "Confirm pipewire-pulse is running and pactl works for your user, then restart the listener.";
+#[cfg(windows)]
+const AUDIO_RECOVERY: &str = windows_audio::RECOVERY;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -113,10 +128,7 @@ struct RuntimeHandles {
     receiver_thread: Option<JoinHandle<()>>,
     discovery_thread: Option<JoinHandle<()>>,
     audio_sender: Option<Sender<AudioFrame>>,
-    audio_thread: Option<JoinHandle<()>>,
-    module_id: Option<String>,
-    owns_module: bool,
-    fifo_path: Option<PathBuf>,
+    audio_output: Option<AudioOutput>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -142,10 +154,27 @@ struct AppImageInstallState {
     installed: bool,
 }
 
+struct AudioOutput {
+    worker: JoinHandle<()>,
+    #[cfg(target_os = "linux")]
+    microphone: VirtualMicrophone,
+}
+
+impl AudioOutput {
+    fn stop(self) -> Result<(), String> {
+        if self.worker.join().is_err() {
+            warn!("Audio writer thread panicked during shutdown");
+        }
+        #[cfg(target_os = "linux")]
+        unload_virtual_microphone(&self.microphone)?;
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
 struct VirtualMicrophone {
-    module_id: Option<String>,
-    owned: bool,
-    fifo_path: Option<PathBuf>,
+    module_id: String,
+    fifo_path: PathBuf,
 }
 
 struct AudioFrame {
@@ -167,6 +196,7 @@ fn set_start_error(status: &Arc<Mutex<SharedStatus>>, message: String, recovery:
     shared.view.recovery = Some(recovery);
 }
 
+#[cfg(target_os = "linux")]
 fn pactl(args: &[&str]) -> Result<String, String> {
     let output = Command::new("pactl")
         .args(args)
@@ -183,6 +213,7 @@ fn pactl(args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+#[cfg(target_os = "linux")]
 fn list_has_name(output: &str, name: &str) -> bool {
     output
         .lines()
@@ -190,10 +221,11 @@ fn list_has_name(output: &str, name: &str) -> bool {
         .any(|entry| entry == name)
 }
 
+#[cfg(target_os = "linux")]
 fn ensure_virtual_microphone() -> Result<VirtualMicrophone, String> {
     pactl(&["info"])
         .map_err(|error| format!("The PulseAudio compatibility service is unavailable: {error}"))?;
-    if list_has_name(&pactl(&["list", "short", "sources"])?, VIRTUAL_SOURCE) {
+    if list_has_name(&pactl(&["list", "short", "sources"])?, "voxlink_microphone") {
         return Err("A Voxlink microphone already exists. Stop the other Voxlink listener before starting this one.".into());
     }
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
@@ -230,13 +262,12 @@ fn ensure_virtual_microphone() -> Result<VirtualMicrophone, String> {
         }
     };
     let microphone = VirtualMicrophone {
-        module_id: Some(id),
-        owned: true,
-        fifo_path: Some(fifo),
+        module_id: id,
+        fifo_path: fifo,
     };
     if !(0..12).any(|_| {
         if pactl(&["list", "short", "sources"])
-            .is_ok_and(|sources| list_has_name(&sources, VIRTUAL_SOURCE))
+            .is_ok_and(|sources| list_has_name(&sources, "voxlink_microphone"))
         {
             true
         } else {
@@ -252,18 +283,12 @@ fn ensure_virtual_microphone() -> Result<VirtualMicrophone, String> {
     Ok(microphone)
 }
 
+#[cfg(target_os = "linux")]
 fn unload_virtual_microphone(microphone: &VirtualMicrophone) -> Result<(), String> {
-    if !microphone.owned {
-        return Ok(());
-    }
-    if let Some(id) = &microphone.module_id {
-        pactl(&["unload-module", id])?;
-    }
-    if let Some(path) = &microphone.fifo_path {
-        if let Err(error) = fs::remove_file(path) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                return Err(format!("Could not remove the microphone pipe: {error}"));
-            }
+    pactl(&["unload-module", &microphone.module_id])?;
+    if let Err(error) = fs::remove_file(&microphone.fifo_path) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!("Could not remove the microphone pipe: {error}"));
         }
     }
     Ok(())
@@ -346,6 +371,9 @@ fn get_status(state: State<'_, DesktopState>) -> StatusView {
 }
 
 fn appimage_paths() -> Option<(PathBuf, PathBuf, PathBuf, PathBuf)> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
     let source = PathBuf::from(std::env::var_os("APPIMAGE")?);
     let home = PathBuf::from(std::env::var_os("HOME")?);
     let data_dir = std::env::var_os("XDG_DATA_HOME")
@@ -629,34 +657,18 @@ fn start_stream(state: State<'_, DesktopState>, config: StartConfig) -> Result<(
         shared.last_packet_at = None;
     }
 
-    let microphone = match ensure_virtual_microphone() {
-        Ok(microphone) => microphone,
-        Err(error) => {
-            error!(%error, "virtual microphone setup failed");
-            set_start_error(
-                &state.status,
-                error.clone(),
-                "Install and start pipewire-pulse, then confirm `pactl info` works for your user."
-                    .to_string(),
-            );
-            return Err(error);
-        }
-    };
-
     let bind_address = SocketAddr::V4(SocketAddrV4::new(bind_ip, config.port));
     let socket = match UdpSocket::bind(bind_address) {
         Ok(socket) => socket,
         Err(error) => {
             let message = format!("Could not listen on {bind_address}: {error}");
             let recovery = "Check that the address belongs to this PC and that UDP port is not already in use.".to_string();
-            let _ = unload_virtual_microphone(&microphone);
             set_start_error(&state.status, message.clone(), recovery);
             return Err(message);
         }
     };
     if let Err(error) = socket.set_read_timeout(Some(Duration::from_millis(50))) {
         let message = format!("Could not configure the UDP listener: {error}");
-        let _ = unload_virtual_microphone(&microphone);
         set_start_error(
             &state.status,
             message.clone(),
@@ -668,7 +680,6 @@ fn start_stream(state: State<'_, DesktopState>, config: StartConfig) -> Result<(
     let discovery = match bind_discovery_socket_on(DISCOVERY_PORT) {
         Ok(socket) => socket,
         Err(message) => {
-            let _ = unload_virtual_microphone(&microphone);
             set_start_error(
                 &state.status,
                 message.clone(),
@@ -684,24 +695,11 @@ fn start_stream(state: State<'_, DesktopState>, config: StartConfig) -> Result<(
         .unwrap_or_else(|_| bind_address.to_string());
     let stop = Arc::new(AtomicBool::new(false));
     let (audio_sender, audio_receiver) = bounded::<AudioFrame>(AUDIO_QUEUE_PACKETS);
-    let status_for_audio = Arc::clone(&state.status);
-    let fifo_for_audio = microphone
-        .fifo_path
-        .clone()
-        .expect("created microphone has a FIFO");
-    let audio_thread = match thread::Builder::new()
-        .name("voxlink-microphone-writer".to_string())
-        .spawn(move || audio_writer(audio_receiver, status_for_audio, fifo_for_audio))
-    {
-        Ok(thread) => thread,
-        Err(error) => {
-            let message = format!("Could not start the audio output thread: {error}");
-            let _ = unload_virtual_microphone(&microphone);
-            set_start_error(
-                &state.status,
-                message.clone(),
-                "Restart Voxlink; check available memory and process limits.".to_string(),
-            );
+    let audio_output = match start_audio_output(audio_receiver, Arc::clone(&state.status)) {
+        Ok(output) => output,
+        Err(message) => {
+            set_start_error(&state.status, message.clone(), AUDIO_RECOVERY.into());
+            lock_status(&state.status).view.virtual_microphone = MicrophoneState::Error;
             return Err(message);
         }
     };
@@ -727,9 +725,8 @@ fn start_stream(state: State<'_, DesktopState>, config: StartConfig) -> Result<(
         Err(error) => {
             stop.store(true, Ordering::Relaxed);
             drop(audio_sender);
-            let _ = audio_thread.join();
+            let _ = audio_output.stop();
             let message = format!("Could not start the UDP receive thread: {error}");
-            let _ = unload_virtual_microphone(&microphone);
             set_start_error(
                 &state.status,
                 message.clone(),
@@ -760,8 +757,7 @@ fn start_stream(state: State<'_, DesktopState>, config: StartConfig) -> Result<(
             stop.store(true, Ordering::Relaxed);
             let _ = receiver_thread.join();
             drop(audio_sender);
-            let _ = audio_thread.join();
-            let _ = unload_virtual_microphone(&microphone);
+            let _ = audio_output.stop();
             let message = format!("Could not start discovery: {error}");
             set_start_error(&state.status, message.clone(), "Restart Voxlink.".into());
             return Err(message);
@@ -770,7 +766,9 @@ fn start_stream(state: State<'_, DesktopState>, config: StartConfig) -> Result<(
     {
         let mut shared = lock_status(&state.status);
         shared.view.listening = true;
-        shared.view.virtual_microphone = MicrophoneState::Ready;
+        if shared.view.virtual_microphone != MicrophoneState::Error {
+            shared.view.virtual_microphone = MicrophoneState::Ready;
+        }
         shared.view.virtual_source = Some(VIRTUAL_SOURCE.to_string());
         shared.view.bind_address = Some(local_address.clone());
         shared.view.phone_address = phone_ip.map(|ip| ip.to_string());
@@ -780,8 +778,9 @@ fn start_stream(state: State<'_, DesktopState>, config: StartConfig) -> Result<(
             PairingState::Unpaired
         };
         shared.view.port = config.port;
-        shared.view.error = None;
-        shared.view.recovery = phone_ip.is_none().then(|| WAITING_FOR_PHONE.to_string());
+        if shared.view.error.is_none() {
+            shared.view.recovery = phone_ip.is_none().then(|| WAITING_FOR_PHONE.to_string());
+        }
     }
     sync_pairing_status(
         &auth.lock().unwrap_or_else(|p| p.into_inner()),
@@ -794,10 +793,7 @@ fn start_stream(state: State<'_, DesktopState>, config: StartConfig) -> Result<(
     runtime.receiver_thread = Some(receiver_thread);
     runtime.discovery_thread = Some(discovery_thread);
     runtime.audio_sender = Some(audio_sender);
-    runtime.audio_thread = Some(audio_thread);
-    runtime.module_id = microphone.module_id;
-    runtime.owns_module = microphone.owned;
-    runtime.fifo_path = microphone.fifo_path;
+    runtime.audio_output = Some(audio_output);
     Ok(())
 }
 
@@ -807,13 +803,11 @@ fn stop_stream(state: State<'_, DesktopState>) -> Result<(), String> {
 }
 
 fn stop_runtime(state: &DesktopState) -> Result<(), String> {
-    let handles = {
-        let mut runtime = state
-            .runtime
-            .lock()
-            .map_err(|_| "Voxlink runtime state is unavailable.".to_string())?;
-        std::mem::take(&mut *runtime)
-    };
+    let mut runtime = state
+        .runtime
+        .lock()
+        .map_err(|_| "Voxlink runtime state is unavailable.".to_string())?;
+    let handles = std::mem::take(&mut *runtime);
 
     if let Some(stop) = &handles.stop {
         stop.store(true, Ordering::Relaxed);
@@ -844,45 +838,55 @@ fn stop_runtime(state: &DesktopState) -> Result<(), String> {
         shared.view.connection = ConnectionState::Disconnected;
     }
     drop(handles.audio_sender);
-    if let Some(audio) = handles.audio_thread {
-        if audio.join().is_err() {
-            warn!("PulseAudio writer thread panicked during shutdown");
-        }
+    let cleanup = handles.audio_output.map(AudioOutput::stop).transpose();
+    let mut shared = lock_status(&state.status);
+    shared.view.sample_rate = None;
+    shared.view.virtual_source = None;
+    shared.view.virtual_microphone = MicrophoneState::Stopped;
+    shared.view.error = None;
+    shared.view.recovery = None;
+    if let Err(error) = cleanup {
+        shared.view.virtual_microphone = MicrophoneState::Error;
+        shared.view.error = Some(format!(
+            "Audio stopped, but the virtual microphone could not be removed: {error}"
+        ));
+        shared.view.recovery = Some("Use `pactl list short modules` to find the Voxlink pipe-source module, then unload it with `pactl unload-module MODULE_ID`.".into());
+        return Err(error);
     }
-
-    let microphone = VirtualMicrophone {
-        module_id: handles.module_id,
-        owned: handles.owns_module,
-        fifo_path: handles.fifo_path,
-    };
-    match unload_virtual_microphone(&microphone) {
-        Ok(()) => {
-            let mut shared = lock_status(&state.status);
-            shared.view.virtual_microphone = if microphone.owned {
-                MicrophoneState::Stopped
-            } else {
-                MicrophoneState::Ready
-            };
-            if microphone.owned {
-                shared.view.virtual_source = None;
-            }
-            shared.view.sample_rate = None;
-            info!(owned = microphone.owned, "Voxlink audio session stopped");
-            Ok(())
-        }
-        Err(error) => {
-            error!(%error, "could not remove Voxlink virtual microphone");
-            let mut shared = lock_status(&state.status);
-            shared.view.virtual_microphone = MicrophoneState::Error;
-            shared.view.error = Some(format!(
-                "Audio stopped, but the virtual microphone could not be removed: {error}"
-            ));
-            shared.view.recovery = Some("Use `pactl list short modules` to find the Voxlink pipe-source module, then unload it with `pactl unload-module MODULE_ID`.".to_string());
-            Err(error)
-        }
-    }
+    info!("Voxlink audio session stopped");
+    Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn start_audio_output(
+    receiver: Receiver<AudioFrame>,
+    status: Arc<Mutex<SharedStatus>>,
+) -> Result<AudioOutput, String> {
+    let microphone = ensure_virtual_microphone()?;
+    let fifo = microphone.fifo_path.clone();
+    let worker = match thread::Builder::new()
+        .name("voxlink-microphone-writer".into())
+        .spawn(move || audio_writer(receiver, status, fifo))
+    {
+        Ok(worker) => worker,
+        Err(error) => {
+            let _ = unload_virtual_microphone(&microphone);
+            return Err(format!("Could not start the audio output thread: {error}"));
+        }
+    };
+    Ok(AudioOutput { worker, microphone })
+}
+
+#[cfg(windows)]
+fn start_audio_output(
+    receiver: Receiver<AudioFrame>,
+    status: Arc<Mutex<SharedStatus>>,
+) -> Result<AudioOutput, String> {
+    let worker = windows_audio::start(receiver, status)?;
+    Ok(AudioOutput { worker })
+}
+
+#[cfg(target_os = "linux")]
 fn audio_writer(receiver: Receiver<AudioFrame>, status: Arc<Mutex<SharedStatus>>, fifo: PathBuf) {
     let mut output: Option<fs::File> = None;
     let mut resampler = pcm::PcmResampler::default();
@@ -940,7 +944,7 @@ fn set_audio_error(status: &Arc<Mutex<SharedStatus>>, message: String) {
     let mut shared = lock_status(status);
     shared.view.virtual_microphone = MicrophoneState::Error;
     shared.view.error = Some(message);
-    shared.view.recovery = Some("Confirm Voxlink Microphone appears in `pactl list short sources`, then restart the listener.".to_string());
+    shared.view.recovery = Some(AUDIO_RECOVERY.into());
 }
 
 fn receive_audio(

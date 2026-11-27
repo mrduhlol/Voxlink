@@ -1,7 +1,7 @@
 [package]
 name = "voxlink-desktop"
 version = "0.2.0"
-description = "Local Android-to-Linux microphone bridge"
+description = "Local Wi-Fi microphone bridge for Android phones"
 authors = ["Voxlink"]
 edition = "2021"
 
@@ -22,3 +22,6 @@ tauri = { version = "2.12", features = [] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 voxlink-receiver = { path = "../../receiver" }
+
+[target.'cfg(windows)'.dependencies]
+cpal = "0.15.3"

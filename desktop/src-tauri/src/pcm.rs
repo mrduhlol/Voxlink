@@ -1,32 +1,47 @@
 //! Streaming mono PCM conversion for the fixed-rate virtual microphone.
 pub const MICROPHONE_RATE: u32 = 48_000;
 
-#[derive(Default)]
 pub struct PcmResampler {
+    output_rate: u32,
     input_rate: u32,
     previous: Option<i16>,
     input_time: u64,
     next_output: u64,
 }
 
+impl Default for PcmResampler {
+    fn default() -> Self {
+        Self::new(MICROPHONE_RATE)
+    }
+}
+
 impl PcmResampler {
+    pub fn new(output_rate: u32) -> Self {
+        assert!(output_rate > 0);
+        Self {
+            output_rate,
+            input_rate: 0,
+            previous: None,
+            input_time: 0,
+            next_output: 0,
+        }
+    }
+
     pub fn convert(&mut self, pcm: &[u8], input_rate: u32) -> Vec<u8> {
         assert!(input_rate > 0);
         if self.input_rate != input_rate {
-            *self = Self {
-                input_rate,
-                ..Self::default()
-            };
+            *self = Self::new(self.output_rate);
+            self.input_rate = input_rate;
         }
         let mut output =
-            Vec::with_capacity(pcm.len() * MICROPHONE_RATE as usize / input_rate as usize + 4);
+            Vec::with_capacity(pcm.len() * self.output_rate as usize / input_rate as usize + 4);
         for bytes in pcm.chunks_exact(2) {
             let sample = i16::from_le_bytes([bytes[0], bytes[1]]);
             if let Some(previous) = self.previous {
-                let end = self.input_time + u64::from(MICROPHONE_RATE);
+                let end = self.input_time + u64::from(self.output_rate);
                 while self.next_output <= end {
                     let fraction =
-                        (self.next_output - self.input_time) as f64 / f64::from(MICROPHONE_RATE);
+                        (self.next_output - self.input_time) as f64 / f64::from(self.output_rate);
                     let value = (f64::from(previous)
                         + (f64::from(sample) - f64::from(previous)) * fraction)
                         .round() as i16;
@@ -83,5 +98,14 @@ mod tests {
         let mut resampler = PcmResampler::default();
         resampler.convert(&bytes(&[30000; 20]), 44100);
         assert_eq!(resampler.convert(&bytes(&[0; 20]), 48000), bytes(&[0; 20]));
+    }
+
+    #[test]
+    fn downsampling_to_a_windows_endpoint_preserves_duration_and_level() {
+        let mut resampler = PcmResampler::new(44100);
+        let output: Vec<_> = (0..100)
+            .flat_map(|_| resampler.convert(&bytes(&[1000; 480]), 48000))
+            .collect();
+        assert_eq!(output, bytes(&[1000; 44100]));
     }
 }

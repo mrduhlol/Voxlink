@@ -1,6 +1,6 @@
 # Voxlink v0.2.0
 
-Voxlink streams mono microphone audio from Android to Linux over a trusted local Wi-Fi network. The Omarchy desktop app routes the live stream into a PipeWire/PulseAudio virtual microphone, and the standalone Rust receiver can save it to a WAV file.
+Voxlink turns an Android phone into a live microphone for a Windows or Omarchy/Linux laptop on the same trusted Wi-Fi network. Windows routes audio through VB-CABLE, and Linux uses a PipeWire/PulseAudio virtual microphone. The standalone receiver can save audio to a WAV file.
 
 ## Downloads
 
@@ -21,7 +21,7 @@ The Android download is a debug APK; Android may ask you to allow installation f
 2. On the PC, choose its **PC Wi-Fi address**, leave **Phone IP address** empty, and click **Start listening**.
 3. On Android, tap **Find my computer**. If several PCs appear, choose the one whose pairing code matches the desktop. Or tap **Scan QR** and scan the desktop's QR code; camera permission is only needed for scanning.
 4. Tap **Start streaming**, allow microphone access, then choose **Allow pairing** in the confirmation popup on the PC. The phone waits for that approval before capturing or sending audio.
-5. Once the PC shows **Receiving audio**, select **Voxlink Microphone** in your call or recording app.
+5. Once the PC shows **Receiving audio**, select **CABLE Output (VB-Audio Virtual Cable)** on Windows or **Voxlink Microphone** on Linux in your call or recording app.
 
 If discovery cannot find the PC, enter the PC's Wi-Fi IPv4 address, audio port (default `4950`), and six-digit pairing code manually on the phone. `localhost` and `127.0.0.1` refer to the phone itself, not the PC. You no longer need to find the phone's IP address for normal setup.
 
@@ -36,6 +36,10 @@ Pairing selects an allowed source IP; it is not cryptographic authentication. Di
 ## Built-in noise suppression
 
 Android’s **Noise suppression** switch reduces background noise using the phone’s audio processor when supported. It defaults on, is applied before transmission, and shows an unavailable state on unsupported phones. The separate noise gate can silence quiet audio between speech.
+
+## Windows desktop microphone
+
+Install VB-CABLE and Voxlink, then connect your phone over Wi-Fi. Select **CABLE Output** as the microphone in your call or recording app. See the [Windows installation and build guide](docs/installation-guide.md#2-windows-desktop-microphone).
 
 ## Omarchy desktop microphone
 

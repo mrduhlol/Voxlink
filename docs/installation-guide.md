@@ -1,11 +1,11 @@
 # Voxlink installation guide
 
-This guide walks through installing the Android sender and setting up a receiving computer on Windows or Linux. Voxlink currently has two Linux receiving options:
+Voxlink sends live microphone audio from an Android phone to a computer on the same Wi-Fi network.
 
-- **Voxlink Desktop** creates a temporary PipeWire/PulseAudio microphone input. This is the option for Discord, OBS, browsers, and calls. The desktop app is currently Linux-only.
+- **Voxlink Desktop** provides a selectable microphone for Discord, OBS, browsers, and calls. Windows uses VB-CABLE. Linux uses a temporary PipeWire/PulseAudio input.
 - **Voxlink Receiver** saves the incoming stream to a WAV file. It works on Linux and can be built from source on Windows.
 
-There is no iPhone app or Windows virtual-microphone app in this version. Keep the phone and receiving computer on the same trusted Wi-Fi network. The UDP stream is not encrypted or authenticated; do not expose port `4950` to the public internet.
+Keep the phone and receiving computer on the same trusted Wi-Fi network. The UDP stream is unencrypted. Keep ports `4950` and `4951` local to your network.
 
 ## Connect your phone to the desktop
 
@@ -13,7 +13,7 @@ There is no iPhone app or Windows virtual-microphone app in this version. Keep t
 2. On the PC, choose its **PC Wi-Fi address**, leave **Phone IP address** empty, and click **Start listening**.
 3. On Android, tap **Find my computer**. If several PCs appear, choose the one whose pairing code matches the desktop. Or tap **Scan QR** and scan the desktop's QR code; camera permission is only needed for scanning.
 4. Tap **Start streaming**, allow microphone access, then choose **Allow pairing** in the confirmation popup on the PC. The phone waits for that approval before capturing or sending audio.
-5. Once the PC shows **Receiving audio**, select **Voxlink Microphone** in your call or recording app.
+5. Once the PC shows **Receiving audio**, select **CABLE Output (VB-Audio Virtual Cable)** on Windows or **Voxlink Microphone** on Linux in your call or recording app.
 
 If discovery cannot find the PC, enter the PC's Wi-Fi IPv4 address, audio port (default `4950`), and six-digit pairing code manually on the phone. `localhost` and `127.0.0.1` refer to the phone itself, not the PC. You no longer need to find the phone's IP address for normal setup.
 
@@ -52,7 +52,28 @@ The studio interface and controls are available in the Android APK artifact from
 
 Gain, gate, sample rate, screen-awake preference, and saved computers persist between launches. The last started destination and port are restored automatically.
 
-## 2. Windows receiver (WAV recording)
+## 2. Windows desktop microphone
+
+1. Install [VB-CABLE from VB-Audio](https://vb-audio.com/Cable/). Extract the ZIP, run the installer for your system as administrator, and restart Windows.
+2. Run the Windows Voxlink installer (`Voxlink_*_x64-setup.exe`) from a release that includes it, or use the `voxlink-desktop-windows-x64` artifact from a successful [Build downloads workflow](https://github.com/mrduhlol/Voxlink/actions/workflows/release.yml). Launch **Voxlink** from the Start menu.
+3. Follow [Connect your phone to the desktop](#connect-your-phone-to-the-desktop). If Windows Firewall prompts you, allow Voxlink on **Private networks**. If the phone still cannot connect, allow inbound UDP `4950` and `4951` for Voxlink on the private network. If you changed the audio port, use that port in place of `4950`.
+4. In Windows **Settings → System → Sound → Input**, select **CABLE Output** and speak into the phone to check the input meter. Select the same input in your call or recording app. Keep your normal speakers or headset as your playback device.
+
+If Voxlink cannot find **CABLE Input**, confirm VB-CABLE is installed and that the playback endpoint is enabled under **More sound settings → Playback**. Also enable **CABLE Output** under **Recording**. If the Windows input meter works but your app hears silence, check **Settings → Privacy & security → Microphone** and allow microphone access for the app.
+
+### Build the Windows installer from source
+
+Install the [Tauri prerequisites for Windows](https://v2.tauri.app/start/prerequisites/#windows), including the Microsoft C++ Build Tools, WebView2, Rust with the MSVC toolchain, and Node.js. From the Voxlink repository root, run:
+
+```powershell
+cd desktop
+npm.cmd ci
+npm.cmd run tauri -- build --bundles nsis -- --locked
+```
+
+The installer is written to `desktop/src-tauri/target/release/bundle/nsis/`.
+
+### Windows receiver (WAV recording)
 
 Windows can run the standalone WAV receiver built from source. This receives the phone stream and writes `recordings\received-audio.wav`; it does not create a virtual microphone for Windows applications.
 

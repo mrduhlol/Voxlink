@@ -79,6 +79,9 @@ function Icon({ name, size = 18 }: { name: "wave" | "wifi" | "mic" | "activity" 
   return <svg {...shared}>{paths[name]}</svg>;
 }
 
+const windowsDesktop = navigator.userAgent.includes("Windows");
+const microphoneName = windowsDesktop ? "CABLE Output (VB-Audio Virtual Cable)" : "Voxlink Microphone";
+
 function StatusPill({ state, label }: { state: Connection; label?: string }) {
   const labels: Record<Connection, string> = { disconnected: "Disconnected", connecting: "Connecting", connected: "Connected", error: "Error" };
   return <span className={`status-pill ${state}`}><span className="status-dot" />{label ?? labels[state]}</span>;
@@ -230,7 +233,7 @@ function App() {
       : status.connection === "connected" ? `Receiving live audio from ${status.phoneAddress ?? "your phone"}.`
         : status.pairingState === "paired" ? `Paired with ${status.phoneAddress ?? "your phone"}. ${status.lastPacketAgoMs == null ? "Waiting for audio — start streaming on the phone." : "Audio stopped — restart streaming on the phone."}`
           : `Pairing code ${status.pairingCode} · waiting for a phone to request pairing`
-    : "Start Voxlink to create the virtual microphone and listen for your phone.");
+    : "Start Voxlink to listen for your phone and route its audio to the microphone input.");
   const connectionLabel = !active ? undefined : status.pendingPairing ? "Approval required"
     : status.connection === "connected" ? "Receiving audio" : status.pairingState === "paired" ? "Paired · no audio" : "Waiting for phone";
   const displayedConnection = active && status.connection !== "error" && status.connection !== "connected" ? "connecting" : status.connection;
@@ -265,7 +268,7 @@ function App() {
         <div>
           <div className="eyebrow">AUDIO BRIDGE <span className="eyebrow-line" /></div>
           <h1>Your phone,<br /><span>as a microphone.</span></h1>
-          <p className="hero-copy">Stream over your trusted Wi-Fi and route straight into a Linux input device.</p>
+          <p className="hero-copy">Use your phone as a live microphone over your trusted Wi-Fi.</p>
         </div>
         <div className={`connection-card ${status.connection}`}>
           <div className="connection-orbit"><Icon name="wifi" size={29} /></div>
@@ -299,8 +302,8 @@ function App() {
         </section>
 
         <section className="panel mic-panel">
-          <div className="panel-heading"><div><span className="eyebrow">02 / LINUX INPUT</span><h2>Virtual microphone</h2></div><div className={`device-icon ${status.virtualMicrophone}`}><Icon name="mic" size={21} /></div></div>
-          <div className={`device-row ${status.virtualMicrophone}`}><div className="device-bullet"><span /></div><div className="device-copy"><strong>{status.virtualSource ?? "Voxlink Microphone"}</strong><span>{status.virtualMicrophone === "ready" ? "PulseAudio · PipeWire compatibility" : status.virtualMicrophone === "error" ? "Unavailable · see diagnostics" : "Created while the receiver is running"}</span></div><span className={`device-status ${status.virtualMicrophone}`}>{status.virtualMicrophone === "ready" ? "READY" : status.virtualMicrophone === "error" ? "ERROR" : "OFF"}</span></div>
+          <div className="panel-heading"><div><h2>Virtual microphone</h2></div><div className={`device-icon ${status.virtualMicrophone}`}><Icon name="mic" size={21} /></div></div>
+          <div className={`device-row ${status.virtualMicrophone}`}><div className="device-bullet"><span /></div><div className="device-copy"><strong>{status.virtualSource ?? microphoneName}</strong><span>{status.virtualMicrophone === "ready" ? "Select this microphone in your call or recording app" : status.virtualMicrophone === "error" ? "Unavailable · see diagnostics" : windowsDesktop ? "Requires the VB-CABLE driver" : "Created while the receiver is running"}</span></div><span className={`device-status ${status.virtualMicrophone}`}>{status.virtualMicrophone === "ready" ? "READY" : status.virtualMicrophone === "error" ? "ERROR" : "OFF"}</span></div>
           <div className="meter-wrap"><div className="meter-head"><span>LIVE INPUT LEVEL</span><span>{status.inputPeakDbfs == null ? "— dBFS" : `${status.inputPeakDbfs.toFixed(1)} dBFS`}</span></div><div className="meter-track"><div className="meter-fill" style={{ width: meterWidth }} /><div className="meter-ticks"><i /><i /><i /><i /><i /><i /><i /><i /><i /></div></div><div className="meter-scale"><span>−60</span><span>−36</span><span>−18</span><span>−6</span><span>0 dBFS</span></div></div>
           <p className={`mic-footnote ${status.error ? "has-error" : ""}`}><Icon name={status.error ? "activity" : "check"} size={15} /> {status.error ?? "Select Voxlink Microphone from the input devices in Discord, OBS or your browser."}{status.recovery && <span className="recovery-guidance">{status.recovery}</span>}</p>
         </section>
@@ -319,7 +322,7 @@ function App() {
         <section className="panel settings-panel">
           <div className="panel-heading"><div><span className="eyebrow">04 / PREFERENCES</span><h2>Connection settings</h2></div><div className="setting-icon"><Icon name="settings" size={19} /></div></div>
           <div className="setting-row"><div><strong>Disconnect timeout</strong><span>Mark the phone disconnected after this much silence.</span></div><label className="timeout-control"><input type="range" min="1000" max="6000" step="500" value={settings.timeoutMs} disabled={active} onChange={(event) => update("timeoutMs", Number(event.target.value))} /><span>{(settings.timeoutMs / 1000).toFixed(1)}s</span></label></div>
-          <div className="setting-row"><div><strong>Audio format</strong><span>Converts phone audio to a 48 kHz microphone input.</span></div><span className="setting-value">48 kHz <span>·</span> MONO</span></div>
+          <div className="setting-row"><div><strong>Audio format</strong><span>{windowsDesktop ? "Matches the VB-CABLE playback format." : "Converts phone audio to a 48 kHz microphone input."}</span></div><span className="setting-value">{windowsDesktop ? "VB-CABLE" : <>48 kHz <span>·</span> MONO</>}</span></div>
           <div className="setting-row"><div><strong>Packet handling</strong><span>Out-of-order packets are skipped to protect timing.</span></div><span className="setting-value">LOW LATENCY</span></div>
         </section>
       </div>
