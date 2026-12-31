@@ -177,7 +177,10 @@ impl AuthGate {
         }
     }
     pub fn pending(&self) -> Option<PendingPairing> {
-        self.pending.as_ref().map(|(request, _)| request.clone())
+        self.pending
+            .as_ref()
+            .filter(|(_, until)| Instant::now() < *until)
+            .map(|(request, _)| request.clone())
     }
     pub fn respond(&mut self, request_id: u64, allow: bool) -> Result<Ipv4Addr, String> {
         self.expire_pending();
@@ -381,5 +384,15 @@ mod policy_tests {
         assert!(
             unauthorized_sender_message(Ipv4Addr::new(192, 168, 1, 77)).contains("192.168.1.77")
         );
+    }
+
+    #[test]
+    fn pending_hides_expired_request_before_sweep() {
+        let ip = Ipv4Addr::new(192, 168, 1, 42);
+        let mut auth = AuthGate::new(None);
+        assert_eq!(auth.request(ip, "482913", "482913"), ClaimResponse::Pending);
+        assert!(auth.pending().is_some());
+        auth.pending.as_mut().unwrap().1 = Instant::now() - Duration::from_secs(1);
+        assert_eq!(auth.pending(), None);
     }
 }
