@@ -106,6 +106,43 @@ class PairingProtocolTest {
             worker.join()
         }
     }
+    @Test fun cancellationWhileWaitingForReplyWinsOverApproval() {
+        DatagramSocket(0,InetAddress.getLoopbackAddress()).use { server ->
+            server.soTimeout = 2000
+            val keepPairing = java.util.concurrent.atomic.AtomicBoolean(true)
+            val worker = thread {
+                val packet = DatagramPacket(ByteArray(32),32)
+                server.receive(packet)
+                // Cancellation occurs after the claim is sent, while the sender is blocked in receive.
+                keepPairing.set(false)
+                server.send(DatagramPacket(approvedBytes,approvedBytes.size,packet.address,packet.port))
+            }
+            try {
+                val decision = PairingProtocol.requestPairing("127.0.0.1",server.localPort,"482913",5_000,
+                    shouldContinue = { keepPairing.get() })
+                assertEquals(PairingProtocol.PairingDecision.CANCELLED, decision)
+            } finally { worker.join(2500) }
+        }
+    }
+    @Test fun cancellationWhileWaitingForReplyDoesNotAnnouncePending() {
+        DatagramSocket(0,InetAddress.getLoopbackAddress()).use { server ->
+            server.soTimeout = 2000
+            val keepPairing = java.util.concurrent.atomic.AtomicBoolean(true)
+            val pendingCount = java.util.concurrent.atomic.AtomicInteger()
+            val worker = thread {
+                val packet = DatagramPacket(ByteArray(32),32)
+                server.receive(packet)
+                keepPairing.set(false)
+                server.send(DatagramPacket(pendingBytes,pendingBytes.size,packet.address,packet.port))
+            }
+            try {
+                val decision = PairingProtocol.requestPairing("127.0.0.1",server.localPort,"482913",5_000,
+                    shouldContinue = { keepPairing.get() }, onPending = { pendingCount.incrementAndGet() })
+                assertEquals(PairingProtocol.PairingDecision.CANCELLED, decision)
+                assertEquals("cancelled pairing must not announce pending",0,pendingCount.get())
+            } finally { worker.join(2500) }
+        }
+    }
     @Test fun legacyImmediateAckStillApproves() {
         DatagramSocket(0,InetAddress.getLoopbackAddress()).use { server ->
             val (port, worker) = serve(server, approvedBytes, approvedBytes)
