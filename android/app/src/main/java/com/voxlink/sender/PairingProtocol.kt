@@ -138,6 +138,10 @@ object PairingProtocol {
                 try {
                     socket.receive(packet)
                 } catch (_: SocketTimeoutException) { continue }
+                // Stop / activity shutdown can happen while the UDP receive is blocked.
+                // Do not accept a late approval or emit a pending callback after cancellation.
+                if (!shouldContinue()) return PairingDecision.CANCELLED
+                if (System.nanoTime() >= deadline) return PairingDecision.TIMEDOUT
                 if (packet.address != destination || packet.port != port) continue
                 if (isAck(bytes, packet.length)) return PairingDecision.APPROVED
                 if (isPending(bytes, packet.length)) {
